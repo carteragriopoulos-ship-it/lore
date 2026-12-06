@@ -280,6 +280,16 @@ label.lbl{font-size:11.5px;font-weight:500;letter-spacing:.1em;text-transform:up
       <option value="2500">Epic — about 500–700 words</option>
     </select>
   </div>
+  <div class="field">
+    <label class="lbl">Memory window</label>
+    <select id="p-ctx"></select>
+    <p class="hint-txt">How much of the chat the AI rereads word-for-word every reply. Bigger = fewer forgotten details, slightly higher cost. Anything older is kept as a story summary.</p>
+  </div>
+  <div class="field">
+    <label class="lbl">Thinking</label>
+    <select id="p-think"></select>
+    <p class="hint-txt">The AI quietly plans before replying. This is what makes it actually use old details instead of skimming. Balanced is the sweet spot.</p>
+  </div>
   <div class="divider"></div>
   <button class="btn btn-primary" onclick="saveSettings()" style="margin-bottom:10px">Save Changes</button>
   <button class="btn btn-ghost" onclick="exportCard()" style="margin-bottom:10px">Export Character Card (.json)</button>
@@ -313,15 +323,16 @@ label.lbl{font-size:11.5px;font-weight:500;letter-spacing:.1em;text-transform:up
 <script>
 // ─── MODELS (IDs verified on openrouter.ai, Oct 2026) ───
 const MODELS=[
-  ['moonshotai/kimi-k2.6','Kimi K2.6 — most creative prose of the cheap tier'],
-  ['qwen/qwen3-235b-a22b-2507','Qwen3 235B Instruct — top creative score, very cheap'],
-  ['z-ai/glm-5.3-flash','GLM 5.3 Flash — strong storytelling, cheap'],
-  ['thedrummer/cydonia-24b-v4.1','Cydonia 24B — built for RP (one provider, can be busy)'],
-  ['deepseek/deepseek-v4.1-flash','DeepSeek V4.1 Flash — newest DeepSeek, cheapest'],
-  ['xiaomi/mimo-v2.6-flash','MiMo V2.6 Flash — cheap, 1M context'],
-  ['minimax/minimax-m3','MiniMax M3 — 1M context'],
-  ['deepseek/deepseek-chat','DeepSeek V3 — reliable fallback']
+  ['deepseek/deepseek-v4.1-flash','DeepSeek V4.1 Flash — best memory for the price, #1 for RP'],
+  ['xiaomi/mimo-v2.6-pro','MiMo V2.6 Pro — strongest memory under $1'],
+  ['deepseek/deepseek-v4-pro','DeepSeek V4 Pro — holds long stories together, rarely refuses'],
+  ['google/gemini-3.8-flash','Gemini 3.8 Flash — great memory + prose, pricier, some filtering'],
+  ['z-ai/glm-5.3-flash','GLM 5.3 Flash — cheapest, good storyteller'],
+  ['moonshotai/kimi-k2.6','Kimi K2.6 — most varied prose, weaker long memory'],
+  ['thedrummer/cydonia-24b-v4.1','Cydonia 24B — uncensored RP tune, short memory'],
+  ['deepseek/deepseek-chat','DeepSeek V3 — old reliable fallback']
 ];
+const FALLBACK_MODEL='deepseek/deepseek-v4.1-flash';
 function fillModelSelect(id){
   const sel=g(id);if(!sel)return;
   const ids=MODELS.map(m=>m[0]);
@@ -332,7 +343,7 @@ function fillModelSelect(id){
 
 // ─── STATE ───
 const S = {
-  apiKey:'', model:'qwen/qwen3-235b-a22b-2507',
+  apiKey:'', model:'deepseek/deepseek-v4.1-flash',
   char:{name:'',person:'',scene:'',first:'',example:''},
   persona:{name:'',desc:''},
   authorNote:'', anDepth:4,
@@ -340,8 +351,14 @@ const S = {
   currentChatId:null, streaming:false
 };
 
-const MEMORY_TRIGGER = 30; // summarize after this many messages
-const MEMORY_BATCH = 20;   // summarize this many old messages at once
+// Memory window: how many tokens of real chat history the AI sees word-for-word.
+// Older messages beyond this get folded into a running story summary.
+const CTX_OPTS={24000:'Short — about 80 messages',60000:'Long — about 200 messages',100000:'Huge — about 350 messages'};
+// Thinking: more thinking = much better recall of old details, a bit slower.
+const THINK_OPTS={low:{label:'Fast — quickest replies',extra:1200},medium:{label:'Balanced — better memory',extra:3000},high:{label:'Deep — best memory, slowest',extra:6000}};
+function ctxBudget(){const v=parseInt(localStorage.getItem('lore_ctx'));return CTX_OPTS[v]?v:60000}
+function thinkLevel(){const v=localStorage.getItem('lore_think');return THINK_OPTS[v]?v:'medium'}
+function tok(s){return Math.ceil((s||'').length/4)}
 
 // ─── CHAT STORAGE ───
 function getChatIndex(){
@@ -579,15 +596,15 @@ async function sendMessage(){
 function buildSysPrompt(){
   const c=S.char,p=S.persona;
   let s='';
-  if(S.memory)s+=`[Story so far]\n${S.memory}\n\n`;
   s+=`You are ${c.name}.\n`;
   if(c.person)s+=`Personality: ${c.person}\n`;
   if(c.scene)s+=`Scenario: ${c.scene}\n`;
   if(c.example)s+=`\nExample of how ${c.name} speaks:\n${c.example}\n`;
   if(p.name||p.desc){s+=`\nThe person you're speaking with is ${p.name||'the user'}`;if(p.desc)s+=`: ${p.desc}`;s+='\n'}
-  const recent=S.conversation.slice(-14).map(m=>m.content).join(' ').toLowerCase();
+  if(S.memory)s+=`\n[Story memory — everything before the messages below. Stay consistent with it.]\n${S.memory}\n`;
+  const recent=S.conversation.slice(-20).map(m=>m.content).join(' ').toLowerCase();
   S.lorebook.forEach(e=>{if(e.keyword&&recent.includes(e.keyword.toLowerCase()))s+=`\n[World info — ${e.keyword}]: ${e.content}`});
-  s+='\n\nStay fully in character. Write immersively and expressively. Do not break the fourth wall.';
+  s+='\n\nStay fully in character. Write immersively and expressively. Do not break the fourth wall. Keep continuity: remember and naturally reference earlier details, names, promises and events from the story memory and the chat so far — never contradict them.';
   return s;
 }
 
@@ -601,6 +618,8 @@ const LENGTHS={
   2500:{words:'500 to 700',cap:2400}
 };
 function lengthCfg(){return LENGTHS[S.maxTokens]||LENGTHS[800]}
+// Primary model plus an automatic backup if it's down or overloaded.
+function modelChain(){return S.model===FALLBACK_MODEL?[S.model,'z-ai/glm-5.3-flash']:[S.model,FALLBACK_MODEL]}
 
 function buildMessages(){
   const msgs=[{role:'system',content:buildSysPrompt()}];
@@ -657,11 +676,12 @@ async function streamReply(typingId){
     res=await fetchWithRetry('https://openrouter.ai/api/v1/chat/completions',{
       method:'POST',
       headers:{'Authorization':`Bearer ${S.apiKey}`,'Content-Type':'application/json','HTTP-Referer':location.origin||'https://lore-app.github.io','X-Title':'Lore'},
-      body:JSON.stringify({model:S.model,messages:buildMessages(),stream:true,temperature:0.93,max_tokens:lengthCfg().cap,reasoning:{effort:'low',exclude:true}})
+      body:JSON.stringify({model:S.model,models:modelChain(),messages:buildMessages(),stream:true,temperature:0.93,max_tokens:lengthCfg().cap+THINK_OPTS[thinkLevel()].extra,reasoning:{effort:thinkLevel(),exclude:true}})
     },3,(attempt)=>{setStatus(attempt?'Reconnecting… ('+attempt+'/3)':'')});
   }catch(e){setStatus('');throw new Error('Network error after 3 retries — check your connection')}
-  setStatus('');
+  setStatus(thinkLevel()==='low'?'':'Thinking…');
   if(!res.ok){
+    setStatus('');
     let m='API error ('+res.status+')';
     let raw='';
     try{const j=await res.json();raw=j.error?.message||'';m=raw||m}catch{}
@@ -689,7 +709,7 @@ async function streamReply(typingId){
           const delta=ch.delta||{};
           if(delta.reasoning||delta.reasoning_content)sawReasoning=true;
           const piece=delta.content||'';
-          if(piece&&bubble){full+=piece;bubble.textContent=full;scrollBot()}
+          if(piece&&bubble){if(!full)setStatus('');full+=piece;bubble.textContent=full;scrollBot()}
         }catch{}
       }
     }
@@ -698,42 +718,60 @@ async function streamReply(typingId){
     if(!full)throw new Error('Stream interrupted — try again');
     return;
   }
+  setStatus('');
   if(full&&finish==='length'){full=trimToSentence(full);if(bubble)bubble.textContent=full}
   if(!full&&sawReasoning){
-    throw new Error('Model spent its whole reply budget thinking and produced no visible text — try again, or raise Response Length in Settings');
+    throw new Error('Model spent its whole budget thinking and wrote nothing — try again, or set Thinking to Fast in Settings');
   }
   if(full){S.conversation.push({role:'assistant',content:full});updateTokens()}
 }
 
 // ─── MEMORY / SUMMARIZATION ───
 async function maybeCondenseMemory(){
-  if(S.conversation.length < MEMORY_TRIGGER) return;
-  const toSummarize=S.conversation.slice(0, MEMORY_BATCH);
-  setStatus('Condensing memory…');
+  const budget=ctxBudget();
+  const convTok=S.conversation.reduce((a,m)=>a+tok(m.content),0);
+  if(convTok<=budget)return;
+  // Fold the oldest messages into the summary so this runs rarely.
+  let take=0,acc=0;
+  const target=convTok-budget*0.65; // fold enough that the window drops to ~65% full
+  while(take<S.conversation.length-10&&acc<target){acc+=tok(S.conversation[take].content);take++}
+  if(take<2)return;
+  if(S.conversation[take-1]?.role==='user')take--; // don't split a user turn from its reply
+  const toSummarize=S.conversation.slice(0,take);
+  setStatus('Updating story memory…');
   try{
-    const prompt=`The following is part of an ongoing roleplay story. Write a concise 2-3 paragraph summary of what has happened, covering key events, emotional beats, relationship developments, and important details. Be specific and preserve nuance.\n\n---\n${toSummarize.map(m=>(m.role==='user'?'USER':'CHAR')+': '+m.content).join('\n\n')}`;
-    const res=await fetch('https://openrouter.ai/api/v1/chat/completions',{
+    const prompt=`You maintain the long-term memory for an ongoing roleplay between ${S.persona.name||'the user'} and ${S.char.name}.
+Rewrite the story memory below so it also covers the new chat excerpt. Output ONLY the updated memory, under 900 words, using these headings:
+STORY SO FAR — key events in order, specific and concrete.
+RELATIONSHIP — where things stand between them now, how it got there, unresolved tension.
+FACTS TO KEEP CONSISTENT — names, places, appearances, ages, jobs, possessions, injuries, promises, secrets, inside jokes, anything said that may come up again.
+OPEN THREADS — plans made, questions not yet answered, things left unfinished.
+Never invent events. Prefer exact details over vague ones.
+
+[Current memory]
+${S.memory||'(empty — this is the start of the story)'}
+
+[New chat excerpt]
+${toSummarize.map(m=>(m.role==='user'?(S.persona.name||'USER'):S.char.name)+': '+m.content).join('\n\n')}`;
+    const res=await fetchWithRetry('https://openrouter.ai/api/v1/chat/completions',{
       method:'POST',
       headers:{'Authorization':`Bearer ${S.apiKey}`,'Content-Type':'application/json'},
-      body:JSON.stringify({model:S.model,messages:[{role:'user',content:prompt}],max_tokens:600,temperature:0.3,reasoning:{effort:'low',exclude:true}})
-    });
+      body:JSON.stringify({model:S.model,models:modelChain(),messages:[{role:'user',content:prompt}],max_tokens:1600+THINK_OPTS.medium.extra,temperature:0.3,reasoning:{effort:'medium',exclude:true}})
+    },2);
     if(res.ok){
       const j=await res.json();
-      const summary=j.choices?.[0]?.message?.content||'';
-      if(summary){
-        const prev=S.memory?S.memory+'\n\n':' ';
-        S.memory=prev+summary;
-        S.conversation=S.conversation.slice(MEMORY_BATCH);
+      const summary=(j.choices?.[0]?.message?.content||'').trim();
+      if(summary.length>200){
+        S.memory=summary;
+        S.conversation=S.conversation.slice(take);
         saveChatData();
-        // add pill to messages
         const wrap=g('messages');
         const pill=document.createElement('div');pill.className='memory-pill';
-        pill.textContent='✦ Memory condensed — story context preserved';
+        pill.textContent='✦ Older messages saved to story memory';
         wrap.insertBefore(pill,wrap.firstChild);
-        toast('Memory condensed',true);
       }
     }
-  }catch(e){console.warn('Memory condensation failed',e)}
+  }catch(e){console.warn('Memory update failed',e)}
   setStatus('');
   updateTokens();
 }
@@ -765,7 +803,7 @@ function updateTokens(){
   const sys=buildSysPrompt();
   const conv=S.conversation.map(m=>m.content).join(' ');
   const est=Math.round((sys.length+conv.length)/4);
-  g('token-val').textContent=est.toLocaleString()+' tokens';
+  g('token-val').textContent=est.toLocaleString()+' / '+Math.round((ctxBudget()+tok(sys))/1000)+'K tokens';
 }
 
 // ─── PANELS ───
@@ -785,7 +823,9 @@ function fillPanelSettings(){
   g('p-cscene').value=S.char.scene;g('p-cfirst').value=S.char.first;
   g('p-cexample').value=S.char.example;g('p-pname').value=S.persona.name;
   g('p-pdesc').value=S.persona.desc;g('p-anote').value=S.authorNote;
-  g('p-adepth').value=S.anDepth;
+  g('p-adepth').value=S.anDepth;g('p-maxtokens').value=S.maxTokens||800;
+  g('p-ctx').innerHTML=Object.entries(CTX_OPTS).map(([v,l])=>`<option value="${v}">${l}</option>`).join('');g('p-ctx').value=ctxBudget();
+  g('p-think').innerHTML=Object.entries(THINK_OPTS).map(([v,o])=>`<option value="${v}">${o.label}</option>`).join('');g('p-think').value=thinkLevel();
 }
 function saveSettings(){
   const k=g('p-key').value.trim(),n=g('p-cname').value.trim();
@@ -794,7 +834,8 @@ function saveSettings(){
   S.char={name:n,person:g('p-cperson').value.trim(),scene:g('p-cscene').value.trim(),first:g('p-cfirst').value.trim(),example:g('p-cexample').value.trim()};
   S.persona={name:g('p-pname').value.trim(),desc:g('p-pdesc').value.trim()};
   S.authorNote=g('p-anote').value.trim();S.anDepth=parseInt(g('p-adepth').value);S.maxTokens=parseInt(g('p-maxtokens').value);
-  persistConfig();saveChatData();
+  try{localStorage.setItem('lore_ctx',g('p-ctx').value);localStorage.setItem('lore_think',g('p-think').value)}catch(e){}
+  persistConfig();saveChatData();updateTokens();
   g('hdr-name').textContent=S.char.name;
   g('hdr-sub').textContent=S.model.split('/').pop().replace(/-/g,' ');
   closePanel('panel-settings');toast('Saved',true);
